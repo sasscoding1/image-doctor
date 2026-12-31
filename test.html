@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Image doctor tests</title>
+<style>body { font: 16px/1.5 system-ui, sans-serif; margin: 24px; } iframe { position: absolute; left: 0; top: 0; width: 400px; height: 300px; border: 0; opacity: 0; } .bad { color: #b00020; font-weight: 700; }</style>
+<h1 id="sum">Running</h1>
+<ol id="out"></ol>
+<script src="image-doctor.js"></script>
+<script>
+function photo(w, h) {
+  const c = Object.assign(document.createElement("canvas"), { width: w, height: h });
+  c.getContext("2d").fillRect(0, 0, w / 2, h);
+  return c.toDataURL();
+}
+const SIZE = 'width="400" height="200"', W = "display:block;width:200px;height:auto;";
+// name, attributes, style, file, expected problems, does the text below really jump while loading?
+const CASES = [
+  ["a good photo", `alt="" ${SIZE}`, W, photo(400, 200), "", false],
+  ["a small file stretched", `alt="" ${SIZE}`, W, photo(100, 50), "blurry", false],
+  ["a huge file", `alt="" ${SIZE}`, W, photo(1600, 800), "heavy", false],
+  ["no width and height", `alt=""`, W, photo(400, 200), "jump", true],
+  ["aspect-ratio in CSS keeps room too", `alt=""`, W + "aspect-ratio:2/1", photo(400, 200), "", false],
+  ["a fixed height keeps room too", `alt=""`, W + "height:90px;object-fit:cover", photo(400, 200), "", false],
+  ["object-fit: cover counts the hidden part", `alt=""`, "display:block;width:100px;height:200px;object-fit:cover", photo(400, 200), "blurry", false],
+  ["object-fit: contain counts what is seen", `alt=""`, "display:block;width:200px;height:50px;object-fit:contain", photo(200, 200), "", false],
+  ["no alt text", SIZE, W, photo(400, 200), "alt", false],
+  ["an empty alt is allowed", `alt="" ${SIZE}`, W, photo(400, 200), "", false],
+  ["the main photo is lazy", `alt="" loading="lazy" ${SIZE}`, W, photo(400, 200), "late", false],
+  ["far down and not lazy", `alt="" ${SIZE}`, W + "margin-top:900px", photo(400, 200), "early", false],
+  ["a broken address", `alt="" ${SIZE}`, W, "data:image/png;base64,AAAA", "broken", false],
+  ["an SVG has no pixels to count", `alt="" ${SIZE}`, W, "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"/>'), "", false],
+  ["three problems at once", "", W, photo(100, 50), "alt,blurry,jump", true]
+];
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function open(html) {
+  const f = document.createElement("iframe");
+  f.srcdoc = `<!DOCTYPE html><html><body style="margin:0">${html}<p id="p">Text</p>`;
+  await new Promise((r) => { f.onload = r; document.body.append(f); });
+  return f;
+}
+(async () => {
+  let bad = 0;
+  const say = (good, title, note) => { if (!good) bad++; document.getElementById("out").insertAdjacentHTML("beforeend", `<li class="${good ? "" : "bad"}">${title}${good ? "" : ` (${note})`}</li>`); };
+  for (const [title, attrs, css, file, want, jumps] of CASES) {
+    const f = await open(`<img ${attrs} style="${css}">`), doc = f.contentDocument, img = doc.images[0], p = doc.getElementById("p");
+    const before = p.getBoundingClientRect().top;   // no file yet, like on a slow line
+    await new Promise((r) => { img.onload = img.onerror = r; img.src = file; setTimeout(r, 1500); });
+    const moved = Math.abs(p.getBoundingClientRect().top - before) > 1;
+    const got = (await imageDoctor.check(doc)).map((x) => x.id).join();
+    say(got === want && moved === jumps, title, `got "${got}", text moved: ${moved}`);
+    f.remove();
+  }
+  // srcset: the browser reports a corrected width, the file itself is what counts
+  const f = await open(`<img alt="" width="400" height="200" style="${W}" srcset="${photo(100, 50)} 100w" sizes="200px">`);
+  await wait(300);
+  const got = (await imageDoctor.check(f.contentDocument)).map((x) => x.id).join();
+  say(got === "blurry", "srcset with only a small file", `got "${got}"`);
+  f.remove();
+  document.getElementById("sum").textContent = bad ? `${bad} of ${CASES.length + 1} failed` : `All ${CASES.length + 1} tests pass`;
+})();
+</script>
